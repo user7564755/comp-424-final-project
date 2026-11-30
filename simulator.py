@@ -92,6 +92,20 @@ def make_runner(spec: str, strict: bool):
         return SubprocessRunner(spec)
     return InProcessRunner(spec)
 
+def phase(ply):
+    if ply <= 6:
+        return "early"
+    elif ply <= 13:
+        return "middle"
+    return "late"
+
+def outcome_conv(outcome):
+    if outcome == "win":
+        return 0
+    elif outcome == "draw":
+        return 1
+    else:
+        return 2
 
 class Simulator:
     """Plays games with the options from get_args(): one logged game (run), or many games
@@ -180,6 +194,9 @@ class Simulator:
                     t["times"].append(m["agent_time"])
                     for f in m["flags"]:
                         t["strikes"][f] = t["strikes"].get(f, 0) + 1
+                        if f == "soft_timeout":
+                            outcome = "draw" if record.winner == 0 else ("win" if record.winner == seat else "loss")
+                            t["strike_location"].append((m.get("ply"), outcome))
 
     @staticmethod
     def print_summary(tally, pairs):
@@ -200,7 +217,11 @@ class Simulator:
             print(f"step time  {spec:<{width}}: max {max(times):.2f} s  mean {sum(times)/len(times):.2f} s  "
                   f"soft-timeouts {s.get('soft_timeout', 0)}  illegal {s.get('illegal_move', 0) + s.get('move_not_allowed', 0)}  "
                   f"exceptions {s.get('exception', 0)}  forfeits {t['forfeits']}")
-
+            if t["strike_location"]:
+                buckets = {"early": [0, 0, 0], "middle": [0, 0, 0], "late": [0, 0, 0]}   # [W, D, L]
+                for ply, outcome in t["strike_location"]:
+                    buckets[phase(ply)][outcome_conv(outcome)] += 1
+                print(f"Early Game Stats (W/D/L): {buckets['early']}\nMiddle Game Stats (W/D/L): {buckets['middle']}\nLate Game Stats (W/D/L): {buckets['late']}")
     def autoplay(self):
         """Play --autoplay_runs games in seat-swapped pairs, print a summary, and return the totals.
 
@@ -214,7 +235,7 @@ class Simulator:
         specs = (a.player_1, a.player_2)
         # One set of totals per command-line player, even when both players are the same agent.
         labels = specs if specs[0] != specs[1] else (f"{specs[0]} (player_1)", f"{specs[1]} (player_2)")
-        tally = {label: {"W": 0, "D": 0, "L": 0, "as_p1_wins": 0, "times": [], "strikes": {}, "forfeits": 0}
+        tally = {label: {"W": 0, "D": 0, "L": 0, "as_p1_wins": 0, "times": [], "strikes": {}, "strike_location": [], "forfeits": 0}
                  for label in labels}
         print(f"Rules: allow_moves={a.allow_moves}  win_length={a.win_length}  max_plies={a.max_plies}")
         print(f"Pairs: {pairs} ({a.autoplay_runs} games)   configs: seeds {self.base_seed}..{self.base_seed + pairs - 1}")
