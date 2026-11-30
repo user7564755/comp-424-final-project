@@ -2,143 +2,208 @@
 from agents.agent import Agent
 from store import register_agent
 from helpers import (Move, get_valid_moves, execute_move, check_winner,
-                     check_endgame, random_move, copy_state, top_view)
+                     check_endgame, random_move, copy_state, top_view, state_key, LINES, check_move_validity)
 from constants import *
 import numpy as np
 import time
+
+# transposition table flags
+LOWERBOUND, UPPERBOUND, EXACT = 0, 1, 2
+
+# hard-coded for now, might change the value or set it dynamically later
+TIME_MARGIN = 0.1
+
+def debug(msg):
+    print("student_agent:", msg)
+
+def undo_move(board, reserves, player, move):
+    """
+    Undoes the move for player from the state. Assumes the move was valid and was actually performed.
+    Changes board and reserves in place.
+    """
+    if move.is_placement():
+        reserves[player, move.size] += 1
+    else:
+        r, c = move.src
+        board[r, c, move.size] = player
+    r, c = move.dest
+    board[r, c, move.size] = EMPTY
 
 # Simple exception to handle time limit
 class SearchTimeout(Exception):
     pass
 
-@register_agent("student_agent")          # do nchange this string
+@register_agent("student_agent")          # do not change this string
 class StudentAgent(Agent):
-    WIN_SCORE = 100000
-
     def __init__(self):
         """Set up your agent. This runs once per game, before the first move, and must finish
         within INIT_TIME_LIMIT seconds."""
+        start = time.perf_counter()
         super().__init__()
         self.name = "StudentAgent"
+        self.is_on_first_move = True
+        self.plies_left = None
 
-        # Added
-        self.deadline = 0.0
         self.nodes_visited = 0
-        self.playable_lines = None
-        self.win_length = None
+        # transposition table stores tuples of (
+        # TODO: when you retrieve from transposition table, check by symmetry if there is the state from the opponent's perspective
+        self.transposition_table = {}
+        self.rng = np.random.default_rng()
+        self.winnable_lines = None
 
-    def _init_playable_lines(self, board):
-        """Creates a list of lists of tuples of integers, representing the playable lines of the game.
-        List is created as a fully playable board, then the lines that are made useless by the blocked square
-        are removed.
-        """
+    def check_time(self, stop_time):
+        # check the time
+        self.nodes_visited += 1
+        if (self.nodes_visited & ((1<<10)-1)) == 0 and time.perf_counter() > stop_time:
+            raise SearchTimeout()
 
-        # Create list of lines (vert, horiz, diag)
-        all_lines = (
-            [[(row, col) for col in range(4)] for row in range(4)] +
-            [[(row, col) for row in range(4)] for col in range(4)] +
-            [[(i, i) for i in range(4)], [(i, 3-i) for i in range(4)]]
+    def compute_points(self, board, reserves, player, owners, sizes):
+        piece_coefficients = [1, 2, 4]
+        #movable_sizes_on_the_board = sizes[np.where(owners == player)]
+        #movable_points = (
+        #    movable_sizes_on_the_board.shape[0]
+        #    + np.sum(movable_sizes_on_the_board)
+        #    + np.dot(reserves[player, :], np.array([1, 2, 3])
+        #)
+        n_movable_pieces = np.count_nonzero(owners == player) + np.sum(reserves[player, :])
+
+        points_on_top_of_lines_of_n = [0, 0, 0, 0]
+        for line in self.winnable_lines:
+            points_on_top = 0
+            n_pieces = 0
+            for row, col in line:
+                owner = owners[row, col]
+                if owner == player:
+                    points_on_top += piece_coefficients[sizes[row, col]]
+                    n_pieces += 1
+            points_on_top_of_lines_of_n[n_pieces-1] += points_on_top
+
+        no_guaranteed_loss = 1
+        return (
+            no_guaranteed_loss
+            + points_on_top_of_lines_of_n[0]
+            + 4*points_on_top_of_lines_of_n[1]
+            + 16*points_on_top_of_lines_of_n[2]
+            + n_movable_pieces
         )
 
-        # Remove lines which are rendered un-playable by blocked tile
-        self.playable_lines = [
-            line for line in all_lines
-            if all(board[row, col, 0] != OBSTACLE for row, col in line)
-        ]
-
-    def _evaluate(self, board, reserves, player):
+    def evaluate(self, board, reserves, player, stop_time):
         """
-        Evaluates a given board for a given, returns a score.
-        Weights the score by number of positions the player currently occupies. Weights scale exponentially as number
-        opf positions dominated by the play increases on a given line.
+        Estimates player's score when it's player's turn to move (opponent is the last mover)
+        Returns a value beween -1 and 1: -1 means guaranteed loss for player, 1 means guaranteed win
         """
+        self.check_time(stop_time)
+        # TODO: for each winnable line, check the number of pieces:
+        # the other player has 4 already and you have 4 already: you win
+        # the other player has 4 already and you have less than 4: you lose
+        # the other player has less than 4 and you have 3 non-blocked already and a piece to move there (that doesn't reveal): you win
+        # the other player has at least 2 independent and nonblocked lines of 3: you lose
+        # the other player has exactly 1 nonblocked line of 3 already, but can win by blocking it: you win
+        # the other player has exactly 1 nonblocked line of 3 already, and blocking it can't make you win: ?
+        #
+        # a covered piece on a line is still good, but less than a non-covered piece
 
-        # Get the opponent (is it player 1 or 2)
-        opponent = 3 - player
+        # TODO: first check if either of the players has won
+        # TODO: second check if either of the players can force a win
+        # third compute the score
 
-        # Get the owners of the current top pieces on the board
-        # top_view returns owners, and sizes. Discard sizes for now
-        owners, _ = top_view(board)
-        owners = owners.tolist()
+        owners, sizes = top_view(board)
 
-        # Exponentially scaling weights
-        weights = (0,1,10,100, 1000)
-        score = 0
-
-        # Iterate line by line to generate score for this board
-        for line in self.playable_lines:
-            player_count = 0
-            opp_count = 0
-
-            for row, col in line:
-                cell_owner = owners[row][col]
-                if cell_owner == player:
-                    player_count += 1
-                elif cell_owner == opponent:
-                    opp_count += 1
-
-                # Lines for a player where no opponent dominates are potential winners, weight accordingly
-                if opp_count == 0 and player_count > 0:
-                    score += weights[player_count]
-                elif player_count == 0 and opp_count > 0:
-                    score -= weights[opp_count]
-
+        turn_advantage = 2
+        player_points = self.compute_points(board, reserves, player, owners, sizes) + turn_advantage
+        opponent_points = self.compute_points(board, reserves, 3 - player, owners, sizes)
+        # normalize to a score between -1 and 1
+        score = 2*player_points/(player_points + opponent_points) - 1
+        assert(score >= -1 and score <= 1)
         return score
 
-
-
-    def _negamax(self, board, reserves, player, depth, alpha, beta, ply_from_root):
+    def negamax(self, board, reserves, player, depth_left, plies_left, alpha, beta, stop_time):
         """
-        Variant of the Minimax search algorithm. Good for zero-sum 2-player games as the value of one player is the
-        negation of the value to the other player. Functionally identical to minimax in all other respects, but with
-        simplified implementation.
-        This version integrates a timer self-check every x number of nodes
+        returns the estimated score for player when it's player's turn to move (opponent is the last mover)
         """
-
-        # Keep track of nodes visited
-        self.nodes_visited += 1
-
-        # Time check every 512 nodes, raise the time exception if close to the self-appointed deadline
-        if (self.nodes_visited & 511) == 0:
-            if time.perf_counter() >= self.deadline:
-                raise SearchTimeout()
+        self.check_time(stop_time)
 
         opponent = 3 - player
 
-        # Is there already a winner. If so who and return
+        original_alpha = alpha
+
+        tt_entry = self.transposition_table.get(state_key(board, reserves, player))
+        if tt_entry is not None:
+            tt_entry_depth, tt_entry_score, tt_entry_flag = tt_entry
+            if tt_entry_depth >= depth_left and (
+                    tt_entry_flag == EXACT
+                    or (tt_entry_flag == LOWERBOUND and tt_entry_score >= beta)
+                    or (tt_entry_flag == UPPERBOUND and tt_entry_score <= alpha)
+                    ):
+                return tt_entry_score, None # TODO: verify whether we should store and return the move
+
+        # check if there is already a winner
         winner = check_winner(board, last_mover=opponent)
-        if winner !=0:
-            if winner != player:
-                return -(self.WIN_SCORE - ply_from_root)
-            return (self.WIN_SCORE - ply_from_root)
+        if winner == player:
+            return 1, None # player wins
+        elif winner == opponent:
+            return -1, None # opponent wins
 
-        # Base case
-        if depth == 0:
-            return self._evaluate(board, reserves, player)
+        if plies_left == 0:
+            return 0, None # draw
 
-        moves = get_valid_moves(board, reserves, player)
+        if depth_left == 0:
+            return self.evaluate(board, reserves, player, stop_time), None
 
-        # MOves is empty -> no more valid moves from this position, end search
-        if not moves:
-            return -(self.WIN_SCORE - ply_from_root)
+        # TODO: if plies_left == 1, we win iff there is a line with 3 of our pieces and the remaining square can be covered by another piece. otherwise, tie. Therefore, we can skip the usual checks.
 
-        best_score = -float('inf')
+        # TODO: How do we get the moves? Function parameter or get_valid_moves or something else?
+        moves_and_scores = []
+        # move ordering
+        # NOTE: it's player's turn to move
+        for move in get_valid_moves(board, reserves, player): 
+            execute_move(board, reserves, player, move)
+            # try to retrieve score from shallower search depth
+            tt_entry = self.transposition_table.get(state_key(board, reserves, opponent))
+            if tt_entry is not None:
+                _, opponent_score, _ = tt_entry
+                score = -opponent_score
+            else:
+                score = 0
+            #else if depth_left > 1: # otherwise use evaluation function
+            #    score = -self.evaluate(board, reserves, opponent, stop_time)
+            moves_and_scores.append((move, score))
+            undo_move(board, reserves, player, move)
+        if not moves_and_scores:
+            return -1, None # player loses because they have no moves
+        # sort moves, with best moves (for player) first
+        moves_and_scores.sort(key=lambda x: x[1], reverse=True)
 
-        # Iterate through all valid moves and score, update alpha, beta
-        for mv in moves:
-            b, rv = copy_state(board, reserves)
-            execute_move(b, rv, player, mv)
-
-            score = -self._negamax(b, rv, opponent, depth - 1, -beta, -alpha, ply_from_root + 1)
-
-            if score > best_score:
-                best_score = score
-            if score > alpha:
-                alpha = score
+        best_score = -float('inf') # best score for player
+        best_move = None
+        for move, _ in moves_and_scores:
+            # execute directly on the board and then undo the move to save space
+            execute_move(board, reserves, player, move)
+            opponent_score, _ = self.negamax(board, reserves, opponent, depth_left - 1, plies_left - 1, -beta, -alpha, stop_time)
+            player_score = -opponent_score
+            undo_move(board, reserves, player, move)
+            if player_score > best_score:
+                best_score = player_score
+                best_move = move
+            alpha = max(alpha, best_score)
             if alpha >= beta:
                 break
 
-        return best_score
+        # store in transposition table
+        if best_score <= original_alpha:
+            tt_entry_flag = UPPERBOUND
+        elif best_score >= beta:
+            tt_entry_flag = LOWERBOUND
+        else:
+            tt_entry_flag = EXACT
+        self.transposition_table[state_key(board, reserves, player)] = (
+            depth_left,
+            best_score,
+            tt_entry_flag,
+        )
+
+        return best_score, best_move
+
 
     def step(self, board, reserves, player, opponent):
         """Return the Move you want to play.
@@ -147,73 +212,54 @@ class StudentAgent(Agent):
                player, opponent - your player number (1 or 2) and the other one.
         Agent.step in agents/agent.py explains each argument and the time limit.
         """
-
+        start = time.perf_counter()
         # ALLOW_MOVES and WIN_LENGTH (from constants) are the rule flags of this game.
         # helpers.get_valid_moves / check_winner already respect them; your own
         # move generator and evaluation function must too.
-        # TODO: replace with your search. Keep (time.perf_counter() - start) < STEP_TIME_LIMIT - margin.
 
-        # Time constraint setup
-        start = time.perf_counter()
-        safety_margin = 0.20
-        self.deadline = start + STEP_TIME_LIMIT - safety_margin
-        soft_deadline = start + 0.5 * (STEP_TIME_LIMIT - safety_margin)
-        self.nodes_visited = 0
+        # TODO: detect and avoid cycles of repeated moves when choosing between 2 otherwise equal moves
+        # TODO: detect endgame: greedy or multiple lines thing
+        # TODO: order moves (e.g. wins and blocks first). sample certain square types and piece types first
+        # (e.g. center first, large first, pieces already on the board vs reserve, depending on what is actually best).
+        # TODO: use a compact state representation
+        # TODO: handle when the transposition table becomes too big (out of memory), (e.g. flush it)
+        # TODO: use a perfect hash table
+        # TODO: implement Zobrist hashing (or use provided hash function if it's good)
+        # TODO: use principal variation search
 
-        # On first call, gather playable lines for this board
-        if self.playable_lines is None:
-            self._init_playable_lines(board)
+        debug("step")
+        stop_time = start + STEP_TIME_LIMIT - TIME_MARGIN
+        if self.is_on_first_move:
+            self.plies_left = MAX_PLIES if player == 1 else MAX_PLIES-1
+            self.winnable_lines = [
+                line for line in LINES[WIN_LENGTH]
+                if all(board[row, col, 0] != OBSTACLE for row, col in line)
+            ]
 
-
-        # Update moves every step, shortcut if only one valid move
-        moves = get_valid_moves(board, reserves, player)
-        if len(moves) == 1:
-            return moves[0]
-        best_move = moves[0]
-
-        # Time constraint logic is wrapped in a try-except block. The search algorithm handles time checks, step()
-        # just waits for the exception to be raised and then returns the best move at time of cutoff
+        best_move = None
         try:
-            # Iterative deepening search
-            for depth in range(1, MAX_PLIES + 1):
-                if depth>1:
-                    # Soft time check (probably not necessary)
-                    if (time.perf_counter()) >= soft_deadline:
-                        break
-
-                    # Place best_move at the front of the list
-                    if best_move != moves[0]:
-                        index = moves.index(best_move)
-                        moves.insert(0,moves.pop(index))
-
-                # Initiate alpha-beta pruining params
-                alpha = -float('inf')
-                beta = float('inf')
-
-                this_depth_best = None
-
-                # Search for the best move to make for this turn
-                for mv in moves:
-                    b, rv = copy_state(board, reserves)
-                    execute_move(b, rv, player, mv)
-
-                    # Call to search algo
-                    score = -self._negamax(b, rv, opponent, depth - 1, -beta, -alpha, 1)
-
-                    # Updates
-                    if score > alpha:
-                        alpha = score
-                        this_depth_best = mv
-
-                best_move = this_depth_best
-
-                if alpha >= self.WIN_SCORE - MAX_PLIES:
-                    break
-
-                if this_depth_best is not None: best_move = this_depth_best
-
-        # Handle exception thrown by algo
+            for depth in range(1, self.plies_left):
+                # we copy the state to keep a clean copy (just to be safe)
+                # because when the time runs out we don't undo the move
+                board_copy, reserves_copy = copy_state(board, reserves)
+                _, move = self.negamax(board_copy, reserves_copy, player, depth, self.plies_left, -float('inf'), float('inf'), stop_time)
+                if move is not None:
+                    best_move = move
+        # TODO: remove the specification of SearchTimeout for final result (so that errors won't make us forfeit)
         except SearchTimeout:
             pass
+        except Exception as e:
+            debug(f"exception: {e}")
 
+        debug(f"max depth tried: {depth}")
+
+        if best_move is None:
+            debug("best_move is None, picked a random move")
+            best_move = random_move(board, reserves, player, rng=self.rng)
+
+        self.is_on_first_move = False
+        self.plies_left -= 2 # played a move and the opponent will play a move
+        # TODO: remove this debug
+        if not check_move_validity(board, reserves, player, best_move):
+            debug(f"invalid move {best_move}")
         return best_move
