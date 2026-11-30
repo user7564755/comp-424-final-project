@@ -16,6 +16,7 @@
 !/ui.py
 !/validate_submission.py
 !/allowed_imports.py
+!/faster_autoplay_sim.py
 
 !/agents/
 /agents/*
@@ -26,5 +27,6 @@
 !/agents/human_agent.py
 !/agents/student_agent.py
 !/agents/agent_with_strike_augmentation.py
+!/agents/baseline_agent.py
 
 !/game_rules.txt

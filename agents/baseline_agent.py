@@ -26,6 +26,7 @@ class StudentAgent(Agent):
         self.nodes_visited = 0
         self.playable_lines = None
         self.win_length = None
+        self.removed_piece = None
 
     def _init_playable_lines(self, board):
         """Creates a list of lists of tuples of integers, representing the playable lines of the game.
@@ -160,9 +161,12 @@ class StudentAgent(Agent):
         soft_deadline = start + 0.5 * (STEP_TIME_LIMIT - safety_margin)
         self.nodes_visited = 0
 
-        # On first call, gather playable lines for this board
+        # On first call, gather playable lines for this board and find what piece the removed piece is
         if self.playable_lines is None:
             self._init_playable_lines(board)
+            for piece in range(0,3):
+                if reserves[1][piece] == 2:
+                    self.removed_piece = piece
 
 
         # Update moves every step, shortcut if only one valid move
