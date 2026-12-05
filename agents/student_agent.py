@@ -27,8 +27,8 @@ class StudentAgent(Agent):
         self.playable_lines = None
         self.win_length = None
         self.removed_piece = 0
-        self.eval_table = [(1/150, 1/50, 1/30, 1/18, 1/9, 1/3), (1/150, 1/75, 1/30, 1/18, 1/6, 1/3), (1/300, 1/75, 1/30, 1/15, 1/6, 1/3)] # Tables based on what piece is removed, in order: small, medium, large. The tables are the eval value based on what piece is on the top of the tile, in order: opponent medium, opponent small, empty, player small, player medium, player large
-        self.multiplier = (10, 2.5, 1, 1) # Multiplier for eval (cells in the line)
+        self.eval_table = [(1/300, 1/150, 1/70, 1/30, 1/8, 1/3), (1/300, 1/150, 1/70, 1/30, 1/5, 1/3), (1/600, 1/100, 1/70, 1/25, 1/5, 1/3)] # Tables based on what piece is removed, in order: small, medium, large. The tables are the eval value based on what piece is on the top of the tile, in order: opponent medium, opponent small, empty, player small, player medium, player large
+        self.multiplier = (0, 1, 10, 100, 1000, 1000) # Multiplier for eval (cells in the line)
 
     def _init_playable_lines(self, board):
         """Creates a list of lists of tuples of integers, representing the playable lines of the game.
@@ -49,29 +49,43 @@ class StudentAgent(Agent):
             if all(board[row, col, 0] != OBSTACLE for row, col in line)
         ]
 
+    def _threat(self, lines, owner, size, player):
+        blocking = []
+        threats = 0
+        for line in lines:
+            for r, c in line:
+                piece_size = size[r][c]
+                if owner[r][c] != player:
+                    blocking.append((r, c, piece_size))
 
-    def _strength(self, owner, size, player, table):
+        if len(set(blocking)) <= 1:
+            return False
+        for cell in set(blocking):
+            if cell[2] == -1 or cell[2] == 0:
+                threats += 1
+        return True if threats > 1 else False
+
+    def _strength(self, owners, sizes, cur_player): # Owner is a flattened array of the top view of the board
         """
         How close `player` is to winning, summed over every playable line.
         Weights the strength by number of positions the player currently occupies and size of pieces in said positions.
         """
         board_strength = 0
-        for line in self.playable_lines: # Calculates the strength of a line by summing each cell and multiplying by a factor based on the number of cells you control
-            line_strength = 0
-            line_number = 0
-            for r, c in line: # Calculates the strength of a cell by checking what size it is and comparing to which size piece was removed
-                if owner[r][c] == player:
-                    line_number += 1
-                    line_strength += table[3+size[r][c]]
-                elif owner[r][c] == 0:
-                    line_strength += table[2]
-                else:
-                    if size[r][c] == 2: # If your opponent has a Large piece in the line your strength is set to 0 (you can't win via that line)
-                        line_strength = 0
-                        break
-                    line_strength += table[1 - size[r][c]] # This is 1-size due to the fact that the table stores the values as opponent medium in index 0 and opponent small in index 1
-            board_strength += line_strength * self.multiplier[3-line_number]
-        return board_strength
+        three_lines = []
+        for lines in self.playable_lines: # Gives a strength of each line (summed cell strength x multiplier based on how many cells it contains)
+            line_sum = 0
+            dead_line = False
+            for r, c in lines: # Gives the strength of each cell
+                cell_owner = owners[r][c]
+                if cell_owner == cur_player:
+                    line_sum+=1
+                elif cell_owner == 3-cur_player and sizes[r][c] == 2: # If your opponent has a Large piece in the line your strength is set to 0 (you can't win via that line)
+                    dead_line = True
+            if dead_line:
+                continue
+            three_lines.append(lines) if line_sum == 3 else 0
+            board_strength += self.multiplier[line_sum]
+        return board_strength+(0 if len(three_lines) <= 1 else (200 if self._threat(three_lines, owners, sizes, cur_player) else 0))
 
     def _evaluate(self, board, reserves, player):
         """
@@ -86,9 +100,8 @@ class StudentAgent(Agent):
         owners, size = top_view(board)
         owners = owners.tolist()
         size = size.tolist()
-        table = self.eval_table[self.removed_piece]
 
-        score = self._strength(owners, size, player, table) - self._strength(owners, size, opponent, table) # SCORE IS CURRENTLY A NUMBER BETWEEN APPROXIMATELY -10 AND 10
+        score = self._strength(owners, size, player) - self._strength(owners, size, opponent) # SCORE IS CURRENTLY A NUMBER BETWEEN APPROXIMATELY -1000 AND 1000
 
         return score
 

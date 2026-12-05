@@ -7,9 +7,9 @@ import sys
 SIZE_NAMES = {0: "Small", 1: "Medium", 2: "Large"}
 PLAYER_1 = "agents/student_agent.py"
 PLAYER_1_NAME = "student_agent"
-PLAYER_2 = "agents/alphabeta_agent.py"
-RUNS = 6  # This is how many Python instances you want to be running in parallel, more is better but depends on your cpu's cores
-GAMES = 50  # This is how many games of autoplays you want to run per powershell instance (MUST BE EVEN)
+PLAYER_2 = "agents/studentagent_prev.py"
+RUNS = 6    # This is how many Python instances you want to be running in parallel, more is better but depends on your cpu's cores
+GAMES = 10  # This is how many games of autoplays you want to run per powershell instance (MUST BE EVEN)
 
 for f in glob.glob("run_*.jsonl"):  # Removes old items in json files
     os.remove(f)
