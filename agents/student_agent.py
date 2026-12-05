@@ -402,7 +402,6 @@ class StudentAgent(Agent):
         try:
             # Iterative deepening search
             for depth in range(1, MAX_PLIES + 1):
-                print(depth)
                 if depth>1:
                     # Soft time check (probably not necessary)
                     if (time.perf_counter()) >= soft_deadline:
