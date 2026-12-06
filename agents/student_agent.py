@@ -68,7 +68,9 @@ def get_tops(bb):
     return top1, top2
 
 def decode_move(mv):
-    """ Decodes the bitboard (src, dest, size) move into a Move object"""
+    """ Decodes the bitboard (src, dest, size) move into a Move object
+    src: move comes from reserve or board position
+    dest: index of where it is placed"""
     src, dest, size = mv
     return Move(None if src < 0 else divmod(src, 4), divmod(dest, 4), size)
 
@@ -358,7 +360,7 @@ class StudentAgent(Agent):
             store_score -= ply_from_root
 
         # Light mem check on size of the TT
-        if len(self.tt) > 2000000:
+        if len(self.tt) > 900000:
             self.tt.clear()
         self.tt[key] = (depth, store_score, flag, store_move)
 
@@ -379,7 +381,7 @@ class StudentAgent(Agent):
 
         # Time constraint setup
         start = time.perf_counter()
-        safety_margin = 0.05
+        safety_margin = 0.15
         self.deadline = start + STEP_TIME_LIMIT - safety_margin
         soft_deadline = start + 0.5 * (STEP_TIME_LIMIT - safety_margin)
         self.nodes_visited = 0
